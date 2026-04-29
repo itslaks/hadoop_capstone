@@ -1,0 +1,75 @@
+from pyspark.sql import SparkSession
+from pyspark.sql.types import StructType, StringType, IntegerType, DoubleType
+from pyspark.sql.functions import col, sum as spark_sum
+
+spark = SparkSession.builder \
+    .appName("CustomerTransactionAnalysis") \
+    .getOrCreate()
+
+spark.sparkContext.setLogLevel("ERROR")
+
+customer_schema = StructType() \
+    .add("customer_id", StringType()) \
+    .add("name", StringType()) \
+    .add("city", StringType()) \
+    .add("income", IntegerType())
+
+transaction_schema = StructType() \
+    .add("txn_id", StringType()) \
+    .add("customer_id", StringType()) \
+    .add("amount", DoubleType())
+
+customersDF = spark.read \
+    .option("header", "true") \
+    .schema(customer_schema) \
+    .csv("/user/cloudera/capstone/")
+
+transactionsDF = spark.readStream \
+    .option("header", "true") \
+    .schema(transaction_schema) \
+    .csv("/user/cloudera/transaction/")
+
+joinedDF = transactionsDF.join(customersDF, on="customer_id", how="left")
+
+total_spentDF = joinedDF.groupBy("customer_id", "name") \
+    .agg(spark_sum("amount").alias("total_spent"))
+
+total_query = total_spentDF.writeStream \
+    .outputMode("complete") \
+    .format("console") \
+    .option("truncate", "false") \
+    .option("checkpointLocation", "/user/cloudera/checkpoints/total") \
+    .start()
+
+high_valueDF = joinedDF.filter(col("amount") > 3000) \
+    .select("txn_id", "name", "amount")
+
+high_value_query = high_valueDF.writeStream \
+    .outputMode("append") \
+    .format("console") \
+    .option("truncate", "false") \
+    .option("checkpointLocation", "/user/cloudera/checkpoints/highvalue") \
+    .start()
+
+transaction_countDF = transactionsDF.groupBy().count()
+
+count_query = transaction_countDF.writeStream \
+    .outputMode("complete") \
+    .format("console") \
+    .option("truncate", "false") \
+    .option("checkpointLocation", "/user/cloudera/checkpoints/count") \
+    .start()
+
+city_spendingDF = joinedDF.groupBy("city") \
+    .agg(spark_sum("amount").alias("total_spending"))
+
+city_query = city_spendingDF.writeStream \
+    .outputMode("complete") \
+    .format("console") \
+    .option("truncate", "false") \
+    .option("checkpointLocation", "/user/cloudera/checkpoints/city") \
+    .start()
+
+
+
+spark.streams.awaitAnyTermination()
